@@ -4,20 +4,28 @@ from datetime import date
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import synthetic_frame
 from pse_opendata.cache import MonthCache
 from pse_opendata.catalog import get_legacy_report, get_report
 from pse_opendata.frames import time_columns
 
-from conftest import synthetic_frame
 from flex_ramps import analysis, cli
 from flex_ramps.dashboard import write_dashboard
 
 
-@pytest.fixture
-def result(frames, monkeypatch):
-    monkeypatch.setattr(analysis, "IRRE_HORIZONS", [0.25, 1.0, 2.0, 3.0])
-    q, h = frames
-    return analysis.analyse(q, h, base_year=2025, meta={"history_start": "2023-01"})
+@pytest.fixture(scope="module")
+def result():
+    """One analysis of the synthetic frames, shared by the tests of this module (it is the slow part)."""
+    q = synthetic_frame("2025-01-01", "2025-02-01")
+    h = synthetic_frame("2023-01-01", "2025-02-01", freq="1h", seed=1)
+    red = pd.DataFrame({"pv_red": 200.0, "wind_red": 0.0}, index=q.index)
+    seam = {0.0: h, 0.07: h.assign(demand=h["demand"] - 0.07 * h["conv"], conv=0.93 * h["conv"])}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(analysis, "IRRE_HORIZONS", [0.25, 1.0, 2.0, 3.0])
+        mp.setattr(analysis, "IRRE_YEAR_HORIZONS", [1.0, 2.0])
+        mp.setattr(analysis, "START_OFFSETS_H", (0.0, 0.5))
+        return analysis.analyse(q, h, base_year=2025, meta={"history_start": "2023-01"}, seam_variants=seam,
+                                redispatch=red)
 
 
 def test_analysis_tables(result):
@@ -35,8 +43,20 @@ def test_analysis_tables(result):
     ic = result.irre_curve
     assert set(ic["variant"]) == {"RTS-96 data", "nuclear must-run", "RTS-96 data + storage"}
     assert ((ic["irre_pct"] >= 0) & (ic["irre_pct"] <= 100)).all()
-    assert list(result.irre_years.index) == ["2023", "2024"]
+    iy = result.irre_years
+    assert sorted(set(iy.index.get_level_values("year"))) == ["2023", "2024"]
+    assert set(iy.index.get_level_values("scaling")) == {"peak", "p99.9", "energy"}
     assert result.trends["pv_share"]["n"] == 2
+    sens = result.irre_sensitivity
+    assert set(sens["kind"]) == {"start-up time offset, h", "net-load scale"}
+    assert set(sens["pv_scale"]) == {1.0, 1.5}
+    seam = result.seam_sensitivity
+    assert seam.loc[(0.07, "midday_min_mean"), "2023"] < seam.loc[(0.0, "midday_min_mean"), "2023"]
+    cur = result.curtailment
+    assert cur.loc[1.0, "redispatch_twh"] > 0
+    assert cur.loc[1.0, "midday_min_mean"] < result.scenarios.loc[1.0, "midday_min_mean"]   # more PV, lower trough
+    assert {"storage_power_p1p99_mw", "irre_mean_pct"} <= set(cur.columns)
+    assert result.quarter_detail["p99_within_hour"] > 0
 
 
 def test_summary_is_json(result):
@@ -55,8 +75,11 @@ def test_report_and_dashboard(result, tmp_path):
     assert (tmp_path / "docs" / "annual.csv").exists()
 
 
-def test_cli_offline_end_to_end(tmp_path):
+def test_cli_offline_end_to_end(tmp_path, monkeypatch):
     """Synthetic pse-opendata cache files (the layout of the real cache); no network is touched (--offline)."""
+    monkeypatch.setattr(analysis, "IRRE_HORIZONS", [0.25, 1.0, 2.0])
+    monkeypatch.setattr(analysis, "START_OFFSETS_H", (0.0,))
+    monkeypatch.setattr(cli, "SEAM_SHARES", (0.0,))
     cache = MonthCache(tmp_path / "data")
     old = synthetic_frame("2024-06-01", "2024-06-14", freq="1h")
     write_months(cache, "legacy", "PL_WYK_KSE", old, get_legacy_report("PL_WYK_KSE").field_names, "1h",

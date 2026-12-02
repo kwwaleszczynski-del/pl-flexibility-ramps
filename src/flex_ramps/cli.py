@@ -8,8 +8,9 @@ Usage:
     python -m flex_ramps report --base-year 2025        # reference year of the 15-minute, IRRE and storage analysis
 
 Data are read with pse-opendata and cached as monthly Parquet files in ./data (override with --data-dir or
-FLEX_DATA_DIR): data/api for the reports API (a month is downloaded again until the 60-day revision window has
-passed), data/legacy for the legacy CSV export (final, never refreshed).
+FLEX_DATA_DIR): data/api for the reports API (a month is downloaded again until the revision window of the report
+has passed), data/legacy for the legacy CSV export (final, never refreshed). The legacy history is gross and is
+brought to the net basis of the API with --own-needs (share of conventional generation, default 0.07).
 Exit code 2 means that the API series, or months of the hourly history, were missing, so nothing was written.
 """
 from __future__ import annotations
@@ -18,14 +19,26 @@ import argparse
 import json
 import logging
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 
-from flex_ramps.analysis import Analysis, analyse
-from flex_ramps.data import first_complete_month, hourly, quarter_hourly
-from flex_ramps.pse_api import API_START, INTERVAL, load_mix
+from flex_ramps.analysis import SEAM_SHARES, Analysis, analyse
+from flex_ramps.data import (
+    OWN_NEEDS_SHARE,
+    first_complete_month,
+    hourly,
+    own_needs_checks,
+    quarter_hourly,
+)
+from flex_ramps.pse_api import (
+    API_START,
+    INTERVAL,
+    REDISPATCH_START,
+    load_mix,
+    load_redispatch,
+)
 from flex_ramps.pse_legacy import load_legacy
 from flex_ramps.ramps import TZ
 
@@ -46,7 +59,9 @@ def load_data(args, today: date):
                                         pause_s=args.legacy_pause)
     log.info("legacy: %d hours, fetched %d, cached %d, missing %s", len(legacy), len(legacy_status.fetched),
              len(legacy_status.cached), legacy_status.missing)
-    return api, api_status, legacy, legacy_status
+    red, red_missing = load_redispatch(REDISPATCH_START, today + timedelta(days=1), args.data_dir, offline=args.offline)
+    log.info("redispatch: %d intervals, missing months %s", len(red), red_missing)
+    return api, api_status, legacy, legacy_status, red
 
 
 def _downloaded(args) -> str:
@@ -58,7 +73,7 @@ def _downloaded(args) -> str:
 
 
 def run_analysis(args, today: date) -> Analysis | None:
-    api, api_status, legacy, legacy_status = load_data(args, today)
+    api, api_status, legacy, legacy_status, red = load_data(args, today)
     if api.empty:
         log.error("no data from the PSE API or the cache - nothing written")
         return None
@@ -67,24 +82,28 @@ def run_analysis(args, today: date) -> Analysis | None:
                   "or pass --allow-gaps", len(legacy_status.missing), legacy_status.missing[0])
         return None
     q = quarter_hourly(api)
-    h = hourly(api, legacy)
+    h = hourly(api, legacy, args.own_needs)
     start = first_complete_month(h)
     if start is None:
         log.error("no month with complete demand, PV and wind data - nothing written")
         return None
-    h = h[h.index >= pd.Timestamp(f"{start}-01").tz_localize(TZ).tz_convert("UTC")]
+    first = pd.Timestamp(f"{start}-01").tz_localize(TZ).tz_convert("UTC")
+    h = h[h.index >= first]
+    seam_variants = {share: hourly(api, legacy, share).loc[first:] for share in sorted({*SEAM_SHARES, args.own_needs})}
     base_year = args.base_year or today.year - 1
     meta = {
-        "generated_utc": f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M}",
+        "generated_utc": f"{datetime.now(UTC):%Y-%m-%d %H:%M}",
         "data_downloaded": _downloaded(args),
         "history_start": start,
         "api_first_local": f"{q.index.min().tz_convert(TZ):%Y-%m-%d %H:%M}",
         "api_last_local_end": f"{(api_status.last_interval + INTERVAL).tz_convert(TZ):%Y-%m-%d %H:%M}",
         "api_stale_months": api_status.stale,
         "legacy_missing_months": legacy_status.missing,
+        "own_needs_share": args.own_needs,
+        "own_needs_checks": own_needs_checks(q, legacy, api),
     }
     log.info("analysing: hourly history from %s, base year %d", start, base_year)
-    return analyse(q, h, base_year=base_year, meta=meta)
+    return analyse(q, h, base_year=base_year, meta=meta, seam_variants=seam_variants, redispatch=red)
 
 
 def write_report(result: Analysis, results_dir: Path, img_dir: Path | None) -> None:
@@ -103,6 +122,10 @@ def write_report(result: Analysis, results_dir: Path, img_dir: Path | None) -> N
     result.duration.round(1).to_csv(results_dir / "duration_curves.csv")
     result.duck.round(1).to_csv(results_dir / "summer_profile.csv")
     result.context.round(1).to_csv(results_dir / "context_pse_fna.csv")
+    result.irre_sensitivity.round(4).to_csv(results_dir / "irre_sensitivity.csv", index=False)
+    result.seam_sensitivity.round(4).to_csv(results_dir / "seam_sensitivity.csv")
+    result.curtailment.round(4).to_csv(results_dir / "scenarios_curtailment_added.csv")
+    result.same_window.round(4).to_csv(results_dir / "same_window.csv")
     summary = result.summary()
     summary["meta"].pop("generated_utc", None)   # keep the committed summary stable between identical runs
     (results_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
@@ -127,6 +150,9 @@ def main(argv=None) -> int:
         p.add_argument("--legacy-pause", type=float, default=15.0,
                        help="seconds between legacy export requests (the server answers 429 to quick series)")
         p.add_argument("--allow-gaps", action="store_true", help="analyse even if legacy months are missing")
+        p.add_argument("--own-needs", type=float, default=OWN_NEEDS_SHARE,
+                       help="own needs of power plants as a share of conventional generation, removed from the gross "
+                            "legacy history (default %(default)s; 0 keeps it gross)")
         p.add_argument("--base-year", type=int, default=None,
                        help="reference year for the 15-minute, IRRE and storage analysis (default: last year)")
         p.add_argument("-v", "--verbose", action="store_true")
@@ -142,7 +168,7 @@ def main(argv=None) -> int:
     today = args.today or pd.Timestamp.now(tz=TZ).date()
 
     if args.cmd == "fetch":
-        _, _, _, legacy_status = load_data(args, today)
+        _, _, _, legacy_status, _ = load_data(args, today)
         return 2 if legacy_status.missing else 0
     result = run_analysis(args, today)
     if result is None:

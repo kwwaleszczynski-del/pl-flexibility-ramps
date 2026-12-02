@@ -1,0 +1,15 @@
+pv_scale,kind,value,irre_2h_pct,irre_peak_pct,peak_horizon_h,irre_mean_pct
+1.0,"start-up time offset, h",-0.5,0.1637,4.7235,1.5,0.2803
+1.0,"start-up time offset, h",-0.25,0.1637,7.8402,1.75,0.5848
+1.0,"start-up time offset, h",0.0,11.1681,11.1681,2.0,1.0215
+1.0,"start-up time offset, h",0.25,11.1681,14.3798,2.25,1.585
+1.0,"start-up time offset, h",0.5,11.1681,17.6046,2.5,2.265
+1.0,net-load scale,0.9,7.0174,7.0174,2.0,0.532
+1.0,net-load scale,1.1,14.9756,14.9756,2.0,1.7074
+1.5,"start-up time offset, h",-0.5,2.8856,10.5799,1.5,1.2132
+1.5,"start-up time offset, h",-0.25,2.8856,14.9288,1.75,1.9481
+1.5,"start-up time offset, h",0.0,19.0691,19.0691,2.0,2.8393
+1.5,"start-up time offset, h",0.25,19.0691,22.8871,2.25,3.864
+1.5,"start-up time offset, h",0.5,19.0691,26.3656,2.5,5.0066
+1.5,net-load scale,0.9,14.4395,14.4395,2.0,1.8209
+1.5,net-load scale,1.1,23.172,23.172,2.0,4.0454

@@ -52,7 +52,7 @@ def ramp(rl: pd.Series, horizon: pd.Timedelta, step: pd.Timedelta | None = None)
     k = horizon / step
     if k < 1 or abs(k - round(k)) > 1e-9:
         raise ValueError(f"horizon {horizon} is not a multiple of the step {step}")
-    return (s.shift(-int(round(k))) - s).rename(f"ramp_{horizon}")
+    return (s.shift(-round(k)) - s).rename(f"ramp_{horizon}")
 
 
 def local_index(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
@@ -104,7 +104,7 @@ def sunset_utc(days: pd.DatetimeIndex, lat: float = LAT, lon: float = LON) -> pd
 
     ``days`` are naive midnights of the local dates; the result is tz-aware UTC.
     """
-    doy = days.dayofyear.to_numpy().astype(float)
+    doy = days.day_of_year.to_numpy().astype(float)
     g = 2.0 * np.pi / 365.0 * (doy - 1.0)
     eqtime = 229.18 * (0.000075 + 0.001868 * np.cos(g) - 0.032077 * np.sin(g)
                        - 0.014615 * np.cos(2 * g) - 0.040849 * np.sin(2 * g))
@@ -191,7 +191,7 @@ def midday_minima(frame: pd.DataFrame, rl: pd.Series) -> pd.DataFrame:
     return out
 
 
-def monthly_profile(rl: pd.Series, horizon: pd.Timedelta = pd.Timedelta("1h")) -> pd.DataFrame:
+def monthly_profile(rl: pd.Series, horizon: pd.Timedelta = HORIZONS["1h"]) -> pd.DataFrame:
     """Mean ramp by local month (rows, 'YYYY-MM') and local start time of day (columns 'HH:MM')."""
     r = ramp(rl, horizon).dropna()
     loc = local_index(r.index)

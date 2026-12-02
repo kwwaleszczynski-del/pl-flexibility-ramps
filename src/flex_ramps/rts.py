@@ -35,6 +35,7 @@ import pandas as pd
 from flex_ramps.ramps import TZ, step_of
 
 PEAK_LOAD_MW = 2850.0   # RTS-79 annual peak load
+MEAN_LOAD_MW = 1751.04  # RTS-79 mean hourly load of the 8736-hour year (load factor 61.4%)
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ class Fleet:
     hydro_mw: float = HYDRO.capacity * HYDRO.count
 
     @classmethod
-    def from_groups(cls, groups: list[UnitGroup], hydro_mw: float = HYDRO.capacity * HYDRO.count) -> "Fleet":
+    def from_groups(cls, groups: list[UnitGroup], hydro_mw: float = HYDRO.capacity * HYDRO.count) -> Fleet:
         units = [g for g in groups for _ in range(g.count)]
         return cls(names=tuple(g.name for g in units),
                    capacity=np.array([g.capacity for g in units], dtype=float),
@@ -95,16 +96,19 @@ class Fleet:
                    hydro_mw=hydro_mw)
 
     @classmethod
-    def rts(cls, nuclear_must_run: bool = False) -> "Fleet":
+    def rts(cls, nuclear_must_run: bool = False, start_offset_h: float = 0.0) -> Fleet:
         """RTS-79 units with RTS-96 operating data. ``nuclear_must_run`` fixes the nuclear units at full output (no
-        ramping, MSO = capacity), the treatment used by the RTS-GMLC update instead of the RTS-96 values."""
-        groups = list(THERMAL)
+        ramping, MSO = capacity), the treatment used by the RTS-GMLC update instead of the RTS-96 values.
+        ``start_offset_h`` shifts every finite start-up time (not below zero), for sensitivity runs."""
+        groups = [UnitGroup(g.name, g.fuel, g.capacity, g.count, g.mso, g.ramp,
+                            max(g.start_h + start_offset_h, 0.0) if np.isfinite(g.start_h) else g.start_h,
+                            g.mttf, g.mttr) for g in THERMAL]
         if nuclear_must_run:
             g = groups[0]
             groups[0] = UnitGroup(g.name, g.fuel, g.capacity, g.count, g.capacity, 0.0, np.inf, g.mttf, g.mttr)
         return cls.from_groups(groups)
 
-    def without(self, r: int) -> "Fleet":
+    def without(self, r: int) -> Fleet:
         keep = np.arange(len(self.capacity)) != r
         return Fleet(tuple(n for i, n in enumerate(self.names) if keep[i]), self.capacity[keep], self.mso[keep],
                      self.ramp[keep], self.start_min[keep], self.forced_outage_rate[keep], self.hydro_mw)
@@ -149,15 +153,24 @@ def merit_dispatch(x: np.ndarray, capacity: np.ndarray, mso: np.ndarray) -> tupl
     return prod, need + np.maximum(-x, 0.0), unserved
 
 
-def thermal_flexibility(prod: np.ndarray, fleet: Fleet, horizon_min: float) -> np.ndarray:
-    """Upward flexibility of the thermal units over ``horizon_min`` minutes (Lannoye et al. 2012, eq. 2-3)."""
+def _flex_state(prod: np.ndarray, fleet: Fleet) -> tuple[np.ndarray, np.ndarray]:
+    """Headroom of the online units (zero for offline units) and the 0/1 matrix of offline units."""
     online = prod > 0
-    up_online = np.minimum(fleet.ramp[None, :] * horizon_min, fleet.capacity[None, :] - prod)
-    can_start = fleet.start_min <= horizon_min
-    up_offline = np.where(can_start,
+    return np.where(online, fleet.capacity[None, :] - prod, 0.0), (~online).astype(float)
+
+
+def _flex(headroom: np.ndarray, offline: np.ndarray, fleet: Fleet, horizon_min: float) -> np.ndarray:
+    up_online = np.minimum(fleet.ramp[None, :] * horizon_min, headroom).sum(axis=1)
+    up_offline = np.where(fleet.start_min <= horizon_min,
                           np.minimum(fleet.ramp * np.maximum(horizon_min - fleet.start_min, 0.0), fleet.capacity),
                           0.0)
-    return np.where(online, up_online, up_offline[None, :]).sum(axis=1)
+    return up_online + offline @ up_offline
+
+
+def thermal_flexibility(prod: np.ndarray, fleet: Fleet, horizon_min: float) -> np.ndarray:
+    """Upward flexibility of the thermal units over ``horizon_min`` minutes (Lannoye et al. 2012, eq. 2-3): online
+    units min(RR x i, capacity - production), offline units that can start within i min(RR x (i - start), capacity)."""
+    return _flex(*_flex_state(prod, fleet), fleet, horizon_min)
 
 
 def hydro_schedule(nl: pd.Series, hydro_mw: float = HYDRO.capacity * HYDRO.count) -> tuple[pd.Series, pd.Series]:
@@ -214,12 +227,13 @@ def irre(nl: pd.Series, fleet: Fleet, horizons_h: list[float], storage_mw: float
     base = {}
     for s, (state, w) in enumerate(zip(states, weights)):
         prod, curtail, unserved = merit_dispatch(x, state.capacity, state.mso)
+        headroom, offline = _flex_state(prod[:-1], state)
         if s == 0:
             base = {"curtailment_mwh": float(curtail.sum() * step_min / 60), "unserved_mwh": float(unserved.sum() * step_min / 60)}
         for h in horizons_h:
-            k = int(round(h * 60 / step_min))
+            k = round(h * 60 / step_min)
             nlr = load[k:] - load[:-k]
-            flex = thermal_flexibility(prod[:-k], state, h * 60) + hydro_room[:-k] + storage_mw
+            flex = _flex(headroom[:len(load) - k], offline[:len(load) - k], state, h * 60) + hydro_room[:-k] + storage_mw
             deficit = nlr - flex
             hit = (nlr > 0) & (deficit > 0)
             r = rows.setdefault(h, {"n_up": float((nlr > 0).sum()), "irre_obs": 0.0})
@@ -242,7 +256,7 @@ def deficits(nl: pd.Series, fleet: Fleet, horizon_h: float, storage_mw: float = 
     step_min = step_of(nl.index) / pd.Timedelta("1min")
     hydro, hydro_cap = hydro_schedule(nl, fleet.hydro_mw)
     prod, _, _ = merit_dispatch((nl - hydro).to_numpy(), fleet.capacity, fleet.mso)
-    k = int(round(horizon_h * 60 / step_min))
+    k = round(horizon_h * 60 / step_min)
     load = nl.to_numpy(dtype=float)
     nlr = load[k:] - load[:-k]
     flex = thermal_flexibility(prod[:-k], fleet, horizon_h * 60) + (hydro_cap - hydro).to_numpy()[:-k] + storage_mw
@@ -252,11 +266,11 @@ def deficits(nl: pd.Series, fleet: Fleet, horizon_h: float, storage_mw: float = 
 
 def capacity_outage_table(capacity: np.ndarray, forced_outage_rate: np.ndarray, step_mw: float = 1.0) -> np.ndarray:
     """Probability mass of the capacity on outage, in steps of ``step_mw`` (two-state units, exact convolution)."""
-    size = int(round(capacity.sum() / step_mw)) + 1
+    size = round(capacity.sum() / step_mw) + 1
     p = np.zeros(size)
     p[0] = 1.0
     for c, q in zip(capacity, forced_outage_rate):
-        k = int(round(c / step_mw))
+        k = round(c / step_mw)
         shifted = np.zeros(size)
         shifted[k:] = p[:size - k]
         p = (1.0 - q) * p + q * shifted

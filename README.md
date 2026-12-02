@@ -30,8 +30,30 @@ shows up in LOLE.
 [Data source](#data-source-and-terms-of-use)): the legacy CSV export of www.pse.pl, hourly, until 13 June 2024, and
 the reports API `his-wlk-cal`, every 15 minutes from 14 June 2024. PV generation appears in the legacy export during
 2020, so the hourly history starts with the first complete month of PV data. Calendar periods are Polish local time.
-For the hourly history the API values are averaged to complete clock hours, so the series is homogeneous; ramp
-statistics at 15 minutes use the API period only.
+For the hourly history the API values are averaged to complete clock hours; ramp statistics at 15 minutes use the
+API period only.
+
+**Gross and net.** Since June 2024 PSE publishes demand and generation *net* of the power plants' own needs; the
+legacy export is *gross*. Both define demand as domestic generation plus net import minus storage charging, so the
+step at the seam is the own needs, which come almost entirely from thermal units: demand and conventional generation
+drop together, PV, wind and exchange do not. The legacy part is brought to the net basis of the API with a share
+$`\beta`$ of its conventional generation $`C`$:
+
+```math
+D^{\mathrm{net}}_t = D^{\mathrm{gross}}_t - \beta \, C^{\mathrm{gross}}_t ,
+\qquad
+C^{\mathrm{net}}_t = (1 - \beta) \, C^{\mathrm{gross}}_t ,
+\qquad
+\beta = 0.07
+```
+
+$`\beta`$ comes from the two demand records that PSE published with both values, 27.6 GW net / 29.2 GW gross on
+9 January 2026 and 27.7 GW net / 29.3 GW gross on 3 February 2026: 1.6 GW of own needs against 21.5 and 20.9 GW of
+conventional generation in those quarter-hours of the API data (6.9% and 7.1%). The excess demand drop at midnight
+of 13/14 June 2024, the steepest midnight step in the whole history, gives 6.5%. All level and ramp statistics of
+the full years are also computed with $`\beta`$ = 0 (no correction), 3.5% and 10%
+([`results/seam_sensitivity.csv`](results/seam_sensitivity.csv)). Without the correction the history was mixed:
+gross until 13 June 2024, net afterwards.
 
 **Residual load and ramps.** With demand $`D_t`$, PV output $`G^{\mathrm{PV}}_t`$ and wind output $`G^{\mathrm{W}}_t`$
 (MW), the residual load and its ramp over horizon $`h`$ (15 minutes, 1 hour or 3 hours) are
@@ -52,7 +74,8 @@ peak (maximum between one hour before and four hours after sunset): the height o
 
 **Midday minimum and must-run.** For every day the lowest midday residual load is recorded together with what the
 system did at that moment: conventional and other generation (total domestic generation minus PV and wind; API fields
-`jg` + `jnwrb` - `pv` - `wi`, legacy `JWCD` + `nJWCD` - PV - wind) and the net exchange (`swm_p` + `swm_np`). If
+`jg` + `jnwrb` - `pv` - `wi`, legacy `JWCD` + `nJWCD` - PV - wind, net basis) and the net exchange (`swm_p` +
+`swm_np`). If
 conventional units could follow the residual load down, the two would match; the gap is exported or, where the data
 do not show it, curtailed.
 
@@ -88,13 +111,22 @@ D_{t,i} = \left(\mathrm{NL}_{t+i} - \mathrm{NL}_t\right) - \sum_r F_{t,i,r} - F^
 * *IRRE* counts the upward ramps with $`D_{t,i} > 0`$. Forced outages enter through the all-available state and the
   26 single-outage states of the thermal units, weighted by
   $`c_0 = \prod_r (1 - q_r)`$ and $`c_r = q_r \prod_{j \ne r} (1 - q_j)`$ (paper's eq. 5-7, $`q`$ the forced outage
-  rate). Results are given as a percentage of upward ramps and as expected hours per year.
+  rate). Results are given as a percentage of upward ramps and as expected hours per year, for every horizon from
+  15 minutes to 8 hours in 15-minute steps.
+* *Knife edge at the start-up times*: an offline unit adds nothing at exactly its start-up time and its full ramp
+  a quarter of an hour later, so IRRE at a single horizon jumps where a unit type becomes available. The results are
+  therefore given as the curve over the horizons, as its mean over all 32 horizons, and with all start-up times
+  shifted by -30, -15, +15 and +30 minutes and the net load scaled by 0.9 and 1.1
+  ([`results/irre_sensitivity.csv`](results/irre_sensitivity.csv)).
 * *Variants*: the RTS-96 data as published (the nuclear units may then ramp at 20 MW/min down to 100 MW), the
   nuclear units as must-run at full output (as in the RTS-GMLC update), and the RTS-96 fleet plus storage of the
   power found below, scaled by $`s`$, assumed available at all times (the paper's assumption for storage).
 
 For comparison the loss of load expectation of the same fleet is computed from an exact capacity outage
-probability table (the code reproduces the RTS-79 reference value of 9.394 h/year with the RTS-79 load model). The
+probability table (the code reproduces the RTS-79 reference value of 9.394 h/year with the RTS-79 load model). To
+compare years, each full year's hourly net-load shape is scaled in three ways: its peak demand to the RTS peak of
+2850 MW, its P99.9 demand to 2850 MW, or its mean demand to the RTS-79 mean load of 1751 MW (the RTS-79 energy and
+load factor). The
 same RTS-79 fleet and capacity outage table drive the adequacy study
 [pl-res-reliability-markov](https://github.com/kwwaleszczynski-del/pl-res-reliability-markov) (Markov weather
 models, sequential Monte Carlo, ELCC of wind, PV and storage), which asks the adequacy question this project sets
@@ -121,49 +153,76 @@ of the system already handles.
 **More PV.** The scenarios multiply the observed 15-minute PV profile of the reference year by 1.2 and 1.5 and keep
 demand and wind as observed.
 
+**Curtailment added back.** The PV and wind series are actual output, after PSE's non-market redispatch. A variant
+of the reference-year analysis adds the redispatched volumes of the report `poze-redoze` (balancing and network
+orders, 15 minutes) back to PV and wind before computing the residual load, the scenarios, the storage for the
+observed P1-P99 band and IRRE ([`results/scenarios_curtailment_added.csv`](results/scenarios_curtailment_added.csv)).
+Market-based curtailment, plants switching off at negative prices, is in no report and stays out.
+
+**15-minute steps at full hours.** Until 30 September 2025 the day-ahead products were hourly, and unit schedules,
+cross-border schedules and PSE's curtailment orders still change at full hours, so many large 15-minute changes are
+steps from :45 to :00. The 15-minute statistics are also given without the steps that cross a full hour.
+
 ## Results
 
-Snapshot of 21 October 2026: hourly history from May 2020 (full years 2021-2025), 15-minute data from 14 June 2024,
-reference year for the 15-minute, IRRE and storage analysis 2025. All tables are in [`results/`](results/).
+Snapshot of 21 October 2026 (data to the end of that day): hourly history from May 2020 (full years 2021-2025),
+15-minute data from 14 June 2024, reference year for the 15-minute, IRRE and storage analysis 2025. All values are
+on PSE's net basis (legacy history converted with $`\beta`$ = 7%, see [Method](#method)). All tables are in
+[`results/`](results/).
 
 ### Ramps are getting steeper
 
-| Hourly data | 2021 | 2022 | 2023 | 2024 | **2025** | 2026 (to 21 Oct) |
+| Hourly data | 2021 | 2022 | 2023 | 2024 | **2025** | 2026 (1 Jan-21 Oct) |
 |---|---:|---:|---:|---:|---:|---:|
-| PV share of demand | 2.6% | 5.4% | 8.0% | 10.6% | **12.1%** | 16.6% |
-| Wind share of demand | 8.7% | 10.9% | 13.3% | 14.6% | **13.8%** | 12.8% |
-| 1-hour rise, P99, GW | 2.50 | 2.47 | 2.58 | 2.88 | **3.17** | 3.46 |
-| 1-hour fall, P1, GW | -1.72 | -1.80 | -2.00 | -2.31 | **-2.62** | -2.98 |
-| 3-hour rise, P99, GW | 5.64 | 5.58 | 6.19 | 7.04 | **7.69** | 8.65 |
-| Largest 3-hour rise, GW | 7.07 | 7.62 | 9.12 | 9.40 | **10.23** | 10.64 |
-| Evening ramp (steepest 3-hour rise before sunset), mean of days, GW | 1.53 | 2.30 | 2.98 | 3.62 | **4.30** | 5.10 |
-| Evening lift (midday minimum to evening peak), mean of days, GW | 2.23 | 3.90 | 5.44 | 6.59 | **7.42** | 9.13 |
-| Midday minimum of the residual load, mean of days, GW | 18.2 | 15.9 | 13.4 | 11.5 | **10.5** | 8.9 |
-| Days with a midday minimum below 5 GW | 0 | 0 | 7 | 20 | **34** | 56 |
+| PV share of demand | 2.8% | 5.7% | 8.4% | 10.9% | **12.1%** | 16.6% |
+| Wind share of demand | 9.3% | 11.6% | 14.1% | 14.9% | **13.8%** | 12.8% |
+| 1-hour rise, P99, GW | 2.38 | 2.35 | 2.45 | 2.83 | **3.17** | 3.46 |
+| 1-hour fall, P1, GW | -1.62 | -1.68 | -1.88 | -2.24 | **-2.62** | -2.98 |
+| 3-hour rise, P99, GW | 5.33 | 5.27 | 5.89 | 6.89 | **7.69** | 8.65 |
+| Largest 3-hour rise, GW | 6.73 | 7.28 | 8.78 | 9.40 | **10.23** | 10.64 |
+| Evening ramp (steepest 3-hour rise before sunset), mean of days, GW | 1.41 | 2.15 | 2.80 | 3.51 | **4.30** | 5.11 |
+| Evening lift (midday minimum to evening peak), mean of days, GW | 2.06 | 3.66 | 5.16 | 6.44 | **7.42** | 9.13 |
+| Midday minimum of the residual load, mean of days, GW | 17.0 | 14.8 | 12.4 | 11.1 | **10.5** | 8.9 |
+| Days with a midday minimum below 5 GW | 0 | 0 | 13 | 25 | **34** | 56 |
 
-**Between 2021 and 2025 the PV share of demand rose from 2.6% to 12.1%, and the ramps followed.** The P99 of hourly
-rises grew by about 175 MW a year (OLS over the five full years), the P99 of 3-hour rises by about 555 MW a year, and
-falls widened even faster than rises (the P1 of hourly changes by 230 MW a year): the morning drop as PV comes up is
-now as much a flexibility task as the evening rise. The 2026 values (January to 21 October, without the winter
-months) continue the trend.
+**Between 2021 and 2025 the PV share of demand rose from 2.8% to 12.1%, and the ramps followed.** The P99 of hourly
+rises grew by about 205 MW a year (OLS over the five full years), the P99 of 3-hour rises by about 630 MW a year, and
+falls widened even faster than rises (the P1 of hourly changes by 255 MW a year): the morning drop as PV comes up is
+now as much a flexibility task as the evening rise. The 2026 column covers only 1 January to 21 October, so it is not
+comparable with full years; over the same window 2025 had a PV share of 14.3%, a 1-hour P99 of 3.21 GW, a mean
+evening ramp of 4.68 GW, a lift of 8.30 GW, a mean midday minimum of 9.3 GW and 34 days below 5 GW, against 16.6%,
+3.46 GW, 5.11 GW, 9.13 GW, 8.9 GW and 56 days in 2026 ([`results/same_window.csv`](results/same_window.csv)).
+
+The gross-to-net conversion of the history matters for these numbers. With no correction the 2021-2023 values above
+are those of a gross series, and the trends come out flatter: 175 MW a year for the hourly P99 and 555 MW a year
+for the 3-hour P99. Over own-needs shares from 3.5% to 10% the slopes are 190-220 and 595-670 MW a year; the level
+figures move more and are given below.
 
 On 15-minute data, 2025 had rises of up to **2.39 GW in 15 minutes**, **4.84 GW in one hour** (both starting on
 Sunday 21 September 2025 at 15:45) and **10.51 GW in three hours** (from 14:00 on 20 March 2025); the P99 values
-were 1.00 GW, 3.24 GW and 7.79 GW. Falls reached 2.77 GW in 15 minutes and 9.87 GW in three hours (2 October 2025
-from 07:30). Hourly averaging hides only a little of this: the 1-hour P99 on 15-minute data is 2% higher than on
+were 1.00 GW, 3.24 GW and 7.79 GW. The largest 15-minute changes are mostly steps at full hours: all 20 largest
+rises start at :45, as do 64% of the 350 largest, and 43% of those 350 are the step from 05:45 to 06:00 on
+weekdays. On 21 September 2025 at 16:00, for example, both PSE's curtailment orders for PV and wind and the
+cross-border schedule changed in one step. Without the steps across a full hour, the 15-minute P99 is 0.90 GW
+instead of 1.00 GW and the largest rise 1.46 GW. The largest 15-minute fall, 2.77 GW from 17:45 on 19 June 2025
+(Corpus Christi, a public holiday), is wind output jumping by 3.95 GW at 18:00, the hour at which the day-ahead price
+turned positive: plants that had switched off at negative prices came back. The next largest fall is 1.78 GW.
+Hourly averaging hides only a little of the 1-hour ramps: the 1-hour P99 on 15-minute data is 2% higher than on
 hourly means, the largest 1-hour rise 5% higher.
 
 ![monthly ramp percentiles](docs/img/ramp_trend.png)
 
 With **20% or 50% more PV** (2025 profiles, everything else fixed) the 1-hour P99 rises from 3.24 GW to 3.70 GW and
 4.42 GW, the 3-hour P99 from 7.79 GW to 9.04 GW and 10.91 GW, and the largest 3-hour rise from 10.5 GW to 14.7 GW.
+With PSE's non-market redispatch of 2025 (1.38 TWh of PV and wind) added back, the 3-hour P99 is 8.44 GW as built and
+11.88 GW with 50% more PV.
 
 ![ramp distributions](docs/img/ramp_distributions.png)
 
 ### The evening ramp
 
-The mean evening ramp almost tripled between 2021 and 2025 (1.53 GW to 4.30 GW, about +690 MW a year) and the lift
-from the midday minimum to the evening peak more than tripled (2.2 GW to 7.4 GW, +1.3 GW a year). The largest day
+The mean evening ramp about tripled between 2021 and 2025 (1.41 GW to 4.30 GW, about +715 MW a year) and the lift
+from the midday minimum to the evening peak more than tripled (2.1 GW to 7.4 GW, +1.35 GW a year). The largest day
 of 2025 needed 10.2 GW more residual load within three hours before sunset. On 15-minute data the 2025 mean evening
 ramp is 5.15 GW (the hourly grid has fewer possible start times); with +50% PV it would be 7.33 GW, with a lift of
 11.2 GW on an average day.
@@ -172,55 +231,72 @@ ramp is 5.15 GW (the hourly grid has fewer possible start times); with +50% PV i
 
 ### The midday minimum and the must-run floor
 
-The mean midday minimum of the residual load fell from 18.2 GW in 2021 to 10.5 GW in 2025, about 2 GW a year; its
-lowest hourly value so far was 1.83 GW (Sunday 8 October 2023, 12:00), and on 15-minute data 2.19 GW (24 August
+The mean midday minimum of the residual load fell from 17.0 GW in 2021 to 10.5 GW in 2025, about 1.7 GW a year; its
+lowest hourly value so far was 1.27 GW (Sunday 8 October 2023, 12:00), and on 15-minute data 2.19 GW (24 August
 2025, 09:45). Conventional and other non-PV, non-wind generation did not go as far: at the daily midday minimum it
-averaged 17.8 GW in 2021 and 12.0 GW in 2025, and its lowest hourly value in a year only went from 9.1 GW to 6.8 GW.
-Until 2023 the two lines moved together; since 2024 the conventional fleet stays above the residual load at midday
-(by 1.5 GW on average in 2025) and the surplus is exported (net export at that moment 1.0 GW in 2025 and 1.75 GW in
-2026; the identity demand = generation + net import holds in these reports only to within a few hundred MW). This is
-consistent with must-run pressure: units kept online for the evening peak and for system services, together with
-combined heat and power, set a floor that the midday residual load now regularly undercuts.
+averaged 16.6 GW in 2021 and 12.0 GW in 2025, and its lowest hourly value in a year only went from 8.4 GW to 6.8 GW.
+Until 2023 the two moved together (within 0.5 GW on average); since 2024 the conventional fleet stays above the
+residual load at midday, by 1.2 GW on average in 2024, 1.5 GW in 2025 and 2.5 GW in 2026 so far, and the surplus is
+exported (net export at that moment 1.0 GW in 2025 and 1.75 GW in 2026; the identity demand = generation + net
+import holds in these reports only to within a few hundred MW). This is consistent with must-run pressure: units
+kept online for the evening peak and for system services, together with combined heat and power, set a floor that
+the midday residual load now regularly undercuts.
+
+The days below 5 GW in 2023 and 2024 depend on the gross-to-net conversion: 7 and 20 without it, 8 and 24 with
+3.5%, 18 and 30 with 10%. The decline of the midday minimum is 2.0 GW a year without the correction and 1.5 GW a
+year with 10%.
 
 ![midday minimum](docs/img/midday_minimum.png)
 
 With 50% more PV the 2025 residual load would fall below zero in 317 quarter-hours (to -3.9 GW) and the midday
 minimum would drop below 5 GW on 180 days instead of 37. Both counts are on 15-minute data, where a short dip below
-5 GW counts; on hourly means, as in the table above, 2025 has 34 such days.
+5 GW counts; on hourly means, as in the table above, 2025 has 34 such days. With PSE's non-market redispatch added
+back, 2025 as built already has 67 days below 5 GW and a lowest residual load of 0.34 GW instead of 2.19 GW, and with
+50% more PV the residual load falls below zero in 1,071 quarter-hours.
 
 ![duration curves](docs/img/duration_curves.png)
 
 ### IRRE on the RTS test system
 
-| IRRE, % of upward ramps (expected hours a year) | 1 h | 2 h | 3 h |
-|---|---:|---:|---:|
-| RTS-96 data, 2025 net load as built | 0.4 (16) | **11.2 (457)** | 2.8 (115) |
-| RTS-96 data, PV +20% | 1.2 (48) | 14.3 (578) | 5.8 (232) |
-| RTS-96 data, PV +50% | 2.8 (113) | 19.1 (755) | 10.6 (415) |
-| nuclear must-run, as built / PV +50% | 0.4 / 4.3 | 12.0 / 23.0 | 3.4 / 13.7 |
-| RTS-96 data + storage (182 / 416 MW), as built / PV +50% | 0.0 / 0.0 | 2.2 / 1.8 | 0.4 / 1.2 |
+| IRRE, % of upward ramps (expected hours a year) | 1 h | 2 h | 3 h | mean of 15 min-8 h |
+|---|---:|---:|---:|---:|
+| RTS-96 data, 2025 net load as built | 0.4 (16) | 11.2 (457) | 2.8 (115) | **1.02** |
+| RTS-96 data, PV +20% | 1.2 (48) | 14.3 (578) | 5.8 (232) | 1.66 |
+| RTS-96 data, PV +50% | 2.8 (113) | 19.1 (755) | 10.6 (415) | **2.84** |
+| nuclear must-run, as built / PV +50% | 0.4 / 4.3 | 12.0 / 23.0 | 3.4 / 13.7 | 1.14 / 3.80 |
+| RTS-96 data + storage (182 / 416 MW), as built / PV +50% | 0.0 / 0.0 | 2.2 / 1.8 | 0.4 / 1.2 | 0.12 / 0.17 |
+| RTS-96 data, redispatch added back, as built / PV +50% | | 12.6 / 21.8 | | 1.26 / 3.59 |
 
-The RTS fleet, dispatched in merit order against the Polish 2025 net-load shape, cannot meet **11% of the upward
-ramps at the 2-hour horizon** (457 hours a year, outage-weighted). The peak sits exactly at the start-up time of
-the oil steam units, which add nothing at that horizon and their full output half an hour later; the smaller peak at
-3 hours is the start-up time of the smaller coal units, and from 4 hours almost every ramp can be met. The
-deficits fall in two windows: the morning rise (ramps starting at 04:00-05:00) and the afternoon-to-evening rise
-(starting 12:00-17:00); none at night. More PV raises the 2-hour IRRE to 14% and 19%; fixing the nuclear units at
-full output raises it further. Storage at the power found below (the P1-P99 band, scaled to the RTS system: 182 MW
-as built, 416 MW with +50% PV) removes most of the deficit.
+The RTS fleet, dispatched in merit order against the Polish 2025 net-load shape, runs short mainly at the 1.25-3 hour
+horizons and almost never beyond 3.5 hours. The single highest value, 11% of the upward ramps at exactly 2 hours,
+is a knife edge: it sits at the start-up time of the oil steam units, which add nothing at that horizon and their
+full output 15 minutes later, so at 2.25 hours IRRE is 0.5%. Shifting all start-up times by -30 to +30 minutes moves
+the peak to 1.5-2.5 hours and its height from 4.7% to 17.6%; with the units starting 15 or 30 minutes earlier, IRRE
+at 2 hours is 0.16%. Averaged over all horizons, IRRE is 1.02% as built (0.28-2.27% across the start-up shifts,
+0.53-1.71% with the net load scaled by 0.9-1.1) and 2.84% with 50% more PV (1.21-5.01% and 1.82-4.05%). **More PV
+raises the share of upward ramps the fleet cannot meet by a factor of 2.2 to 4.3 under every assumption tried; how
+large that share is at any one horizon is set by the assumed start-up times.** The deficits fall in two windows: the
+morning rise (ramps starting at 04:00-05:00) and the afternoon-to-evening rise (starting 12:00-17:00); none at
+night. Storage at the power found below (the P1-P99 band, scaled to the RTS system: 182 MW as built, 416 MW with
++50% PV) removes most of the deficit.
 
-The same fleet with each year's net-load shape (hourly data, scaled to the same peak) shows the difference between
-adequacy and flexibility that motivated the thesis chapter:
+The same fleet with each year's net-load shape (hourly data, horizons 1-8 hours) shows the difference between
+adequacy and flexibility that motivated the thesis chapter, and how much of it depends on the scaling:
 
-| | 2021 | 2022 | 2023 | 2024 | 2025 |
-|---|---:|---:|---:|---:|---:|
-| LOLE of the RTS fleet, h/year | 10.6 | 7.1 | 5.8 | 1.3 | 2.4 |
-| IRRE at 2 h, % of upward ramps | 4.0 | 3.2 | 5.2 | 5.9 | 10.6 |
-| IRRE at 3 h, % of upward ramps | 0.04 | 0.03 | 0.27 | 0.53 | 2.59 |
+| Scaling of each year's net load | | 2021 | 2022 | 2023 | 2024 | 2025 |
+|---|---|---:|---:|---:|---:|---:|
+| peak demand = 2850 MW | LOLE, h/year | 9.4 | 6.7 | 5.0 | 1.8 | 2.4 |
+| | IRRE, mean of 1-8 h, % | 0.50 | 0.43 | 0.69 | 0.97 | 1.67 |
+| P99.9 demand = 2850 MW | LOLE, h/year | 11.5 | 8.2 | 6.5 | 2.7 | 4.6 |
+| | IRRE, mean of 1-8 h, % | 0.52 | 0.47 | 0.77 | 1.11 | 2.01 |
+| mean demand = 1751 MW (RTS-79 energy) | LOLE, h/year | 0.32 | 0.22 | 0.35 | 0.23 | 0.21 |
+| | IRRE, mean of 1-8 h, % | 0.14 | 0.12 | 0.23 | 0.55 | 0.89 |
 
-**As PV and wind grew, the loss of load expectation of the same fleet fell by three quarters while its 2-hour IRRE
-more than doubled.** Renewables take load off the peak hours that drive LOLE and put it into the ramps that drive
-IRRE.
+**IRRE rose between 2021 and 2025 under all three scalings, by a factor of 3.4 to 6.6. The fall of LOLE depends on
+the scaling:** about three quarters with the peak scaling, 60% with the P99.9 scaling, and none with the RTS-79
+energy, where LOLE stays below 0.4 hours a year in every year. Renewables put load into the ramps that drive IRRE in
+every case; whether they also take it off the peak hours that drive LOLE depends on how a single peak hour is
+treated.
 
 ![IRRE](docs/img/irre.png)
 
@@ -242,7 +318,9 @@ The bands are those of 2025: 15 minutes -0.81 to +1.00 GW (P1-P99) or -0.55 to +
 percent of 2025's ramps would have needed about 1.7 GW and 2.2 GWh of storage; with 50% more PV the same band needs
 3.8 GW and 7.9 GWh**, and holding the tighter P5-P95 band with 50% more PV about 5 GW and 21 GWh. Energy grows faster
 than power because with more PV the excess ramps last longer: the ratio of the largest daily energy to the largest
-daily power rises from 1.3-1.8 hours as built to 2.1-4.1 hours with +50% PV.
+daily power rises from 1.3-1.8 hours as built to 2.1-4.1 hours with +50% PV. With PSE's non-market redispatch of 2025
+added back, the same P1-P99 band of the observed ramps needs 1.94 GW and 2.98 GWh as built and 3.97 GW and 10.85 GWh
+with 50% more PV.
 
 ![storage](docs/img/storage.png)
 
@@ -279,14 +357,17 @@ downloads.
 
 - **Observed, not required.** The ramps are those the system actually ran, after exports, imports, curtailment and
   balancing actions; they describe the flexibility that was used, not the flexibility that would have been needed
-  without those actions. Net exchange is shown at the midday minimum; curtailment (non-market redispatch of PV and
-  wind) is not in these reports.
+  without those actions. Net exchange is shown at the midday minimum. PSE's non-market redispatch is added back in a
+  variant for 2025 (1.38 TWh); market-based curtailment at negative prices is in no report and stays in the data, as
+  on 19 June 2025.
 - **Hourly history.** Before 14 June 2024 only hourly values exist, so 15-minute ramps cover two years and a bit.
   Hourly means smooth the steepest changes: in the reference year the largest 1-hour rise is about 5% higher on
   15-minute data than on hourly means.
 - **Data definitions.** PSE reports PV and wind as totals of units on and off the balancing market; how the output
-  of small distributed units is estimated is not documented in the reports. The legacy and the new reports are
-  stitched at 14 June 2024 without an overlapping day; daily means on both sides of the seam are continuous.
+  of small distributed units is estimated is not documented in the reports. The legacy export is gross and the API
+  net of the power plants' own needs, with no overlapping day; the legacy part is converted with one share of
+  conventional generation for all of 2020-2024 (7%), which ignores changes in the fuel mix and in own-needs rates.
+  The level statistics of 2021-2024 move with that share (see the results); the 2025 reference year does not.
 - **Evening and midday windows.** Fixed windows (four hours before sunset, 10:00-16:00) and one sunset time for the
   whole country.
 - **IRRE is a test-system exercise.** The fleet is the IEEE RTS, not the Polish fleet, and the merit-order dispatch
@@ -294,8 +375,13 @@ downloads.
   interconnectors. Hot start-up times are used for every offline unit. The hydro units' headroom counts in full
   although their energy is limited, and storage in the IRRE variant is assumed available at any moment. The peaks of
   the IRRE curve sit at the start-up times of the oil steam units (2 h) and the smaller coal units (3 h), as the
-  paper's test system shows peaks at its units' start-up times; their height depends on these assumptions. Scaling the Polish net load to the RTS peak keeps its shape,
-  not the size ratio between ramps and units of the real system.
+  paper's test system shows peaks at its units' start-up times; their height depends on these assumptions, so the
+  horizon mean and the start-up sensitivity carry the conclusions. Scaling the Polish net load to the RTS system
+  keeps its shape, not the size ratio between ramps and units of the real system, and LOLE depends strongly on the
+  scaling chosen.
+- **15-minute steps.** Many of the largest 15-minute ramps are steps at full hours, where hourly schedules change;
+  they are real changes of the residual load that some resource has to follow, but they say as much about market and
+  scheduling granularity as about weather.
 - **Storage sizing.** One day at a time with perfect foresight and the state of charge back at its start every
   day; no grid constraints, no market behaviour and no other flexibility reacting. The band is a choice (P5-P95 or
   P1-P99 of the reference year), not a technical limit of the Polish fleet. The worst day sets the requirement, so
@@ -319,12 +405,13 @@ operator), downloaded without a key:
 | | `swm_p`, `swm_np` | | balance of synchronous and asynchronous cross-border exchange, + = import |
 | legacy CSV export `https://www.pse.pl/getcsv/-/export/csv/<report>/data_od/<from>/data_do/<to>` | `PL_WYK_KSE`: national demand, generation of JWCD and nJWCD units, exchange balances | hourly, until 13 Jun 2024 | |
 | | `PL_GEN_WIATR`: generation of wind and PV sources | hourly, PV from 2020 | |
+| reports API | `poze-redoze`: `pv_red_balance`, `pv_red_network`, `wi_red_balance`, `wi_red_network` | from 24 Sep 2024, 15 min | non-market redispatch (curtailment) of PV and wind for balancing and network constraints, MW |
 
 Both sources are read with [pse-opendata](https://pypi.org/project/pse-opendata/). In the API `dtime_utc` is the
 **end** of each 15-minute interval; the library converts it to the interval start. The legacy export serves local
 dates and hours 1-24 (the spring day has no hour 2, the extra autumn hour is `2A`); every row is placed by its hour
 label, and the export is requested one month at a time with a pause, because the server answers HTTP 429 to quick
-series of requests. The download is about 7.5 MB and is cached as monthly Parquet files in `data/`, which is not part
+series of requests. The download is about 17 MB and is cached as monthly Parquet files in `data/`, which is not part
 of the repository.
 
 **Terms of use.** PSE publishes conditions for re-using public sector information
@@ -337,10 +424,10 @@ no liability for processed information and notes that some materials may be prot
 rights. The conditions are written for www.pse.pl; this project applies them to the reports API of the same operator
 as well. Attribution as required:
 
-> Information obtained from www.pse.pl (PSE S.A. reports `his-wlk-cal`, `PL_WYK_KSE`, `PL_GEN_WIATR`), state as of
-> 21 October 2026. The information has been processed in whole or in part: residual load computed, aggregated to
-> daily, monthly and annual statistics, combined across reports and used in models. It is not an official PSE
-> publication.
+> Information obtained from www.pse.pl (PSE S.A. reports `his-wlk-cal`, `PL_WYK_KSE` and `PL_GEN_WIATR`, state as
+> of 31 October 2026; `poze-redoze`, state as of 2 December 2026). The information has been processed in whole or in
+> part: residual load computed, converted from gross to net, aggregated to daily, monthly and annual statistics,
+> combined across reports and used in models. It is not an official PSE publication.
 
 The repository contains no raw PSE data, only derived statistics in `results/` and `docs/`.
 

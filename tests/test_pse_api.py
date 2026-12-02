@@ -42,7 +42,7 @@ def client(session, tmp_path, **kwargs):
 def test_frames_use_interval_start_and_drop_rows_without_values(tmp_path):
     s = FakeSession([record("2025-01-01 00:15:00", "2025-01-01"),
                      record("2025-01-01 00:30:00", "2025-01-01", pv=None, wi=None, demand=None)])
-    df, st = pse_api.load_mix(date(2025, 1, 1), date(2025, 1, 1), tmp_path, client=client(s, tmp_path))
+    df, _ = pse_api.load_mix(date(2025, 1, 1), date(2025, 1, 1), tmp_path, client=client(s, tmp_path))
     assert len(df) == 1                       # the row without values (future interval) is dropped
     assert df.index[0] == pd.Timestamp("2025-01-01 00:00", tz="UTC")
     assert df["wind"].iloc[0] == 2000.0 and df["swm_np"].iloc[0] == 100.0
@@ -62,3 +62,15 @@ def test_final_month_read_from_cache(tmp_path):
 def test_offline_without_cache_reports_missing(tmp_path):
     df, st = pse_api.load_mix(date(2025, 1, 1), date(2025, 1, 31), tmp_path, offline=True)
     assert df.empty and st.missing == ["2025-01"]
+
+
+def test_redispatch_volumes_are_positive_and_empty_intervals_zero(tmp_path):
+    rows = [{"dtime_utc": "2025-01-01 10:15:00", "business_date": "2025-01-01", "pv_red_balance": -1200.0,
+             "pv_red_network": -300.0, "wi_red_balance": None, "wi_red_network": None},
+            {"dtime_utc": "2025-01-01 10:30:00", "business_date": "2025-01-01", "pv_red_balance": None,
+             "pv_red_network": None, "wi_red_balance": -400.0, "wi_red_network": None}]
+    s = FakeSession(rows)
+    red, missing = pse_api.load_redispatch(date(2025, 1, 1), date(2025, 1, 1), tmp_path, client=client(s, tmp_path))
+    assert missing == []
+    assert red.index[0] == pd.Timestamp("2025-01-01 10:00", tz="UTC")
+    assert red["pv_red"].tolist() == [1500.0, 0.0] and red["wind_red"].tolist() == [0.0, 400.0]

@@ -87,7 +87,7 @@ def test_load_legacy_caches_months(tmp_path):
              + day_rows("2024-06-13", [str(h) for h in range(1, 25)]),
              "PL_WYK_KSE": "Data;Godzina;Krajowe zapotrzebowanie na moc\n"
              + "".join(f"2024-06-{d};{h};17000,0\n" for d in (12, 13) for h in range(1, 25))}
-    df, st, s = load(files, date(2024, 6, 12), tmp_path)
+    df, _, s = load(files, date(2024, 6, 12), tmp_path)
     assert len(s.urls) == 2 and "data_do/20240613" in s.urls[0]     # the last month ends on 13 June 2024
     assert len(df) == 48 and df["demand"].notna().all() and df["wind"].notna().all()
     assert np.isnan(df["swm_p"]).all()                              # columns absent from the file are NaN

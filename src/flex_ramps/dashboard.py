@@ -147,22 +147,25 @@ def figures(r: Analysis) -> dict[str, dict]:
     ], "layout": {"xaxis": {"title": {"text": "horizon, h"}}, "yaxis": {"title": {"text": "% of upward ramps"}}}}
     variants = ["RTS-96 data", "nuclear must-run", "RTS-96 data + storage"]
     short = ["RTS-96", "nuclear must-run", "+ storage"]
+    mean = c.groupby(["variant", "pv_scale"])["irre_pct"].mean()
     figs["irre_variants"] = {"data": [
         {"type": "bar", "x": short, "name": scenario_label(k), "marker": {"color": tok},
-         "y": [_num(c[(c["variant"] == v) & (c["pv_scale"] == k) & (c["horizon_h"] == 2.0)]["irre_pct"], 2)[0]
-               for v in variants],
+         "y": _num([mean.loc[(v, k)] for v in variants], 3),
          "hovertemplate": "%{x}: %{y:.2f}%<extra>" + scenario_label(k) + "</extra>"}
         for k, tok in zip(PV_SCALES, SERIES)
     ], "layout": {"barmode": "group", "bargap": 0.3, "xaxis": {"tickangle": 0},
-                  "yaxis": {"title": {"text": "% of upward 2-hour ramps"}}}}
+                  "yaxis": {"title": {"text": "% of upward ramps, mean of 15 min-8 h"}}}}
     iy = r.irre_years
     if not iy.empty:
+        names = {"peak": "scaled by peak demand", "p99.9": "scaled by P99.9 demand", "energy": "scaled by energy"}
         figs["irre_years"] = {"data": [
-            {"type": "scatter", "mode": "lines+markers", "x": list(iy.index), "y": _num(iy[f"irre_pct_{hh}h"], 2),
-             "name": f"{hh}-hour horizon", "line": {"color": tok, "width": 2}, "marker": {"size": 8, "color": tok},
+            {"type": "scatter", "mode": "lines+markers", "x": list(part.index.get_level_values("year")),
+             "y": _num(part["irre_mean_pct"], 3), "name": names[sc],
+             "line": {"color": tok, "width": 2}, "marker": {"size": 8, "color": tok},
              "hovertemplate": "%{x}: %{y:.2f}%"}
-            for hh, tok in ((1, SERIES[2]), (2, SERIES[0]), (3, SERIES[1]))
-        ], "layout": {"xaxis": {"type": "category"}, "yaxis": {"title": {"text": "% of upward ramps"}}}}
+            for sc, tok in (("peak", SERIES[0]), ("p99.9", SERIES[1]), ("energy", SERIES[2]))
+            for part in [iy.xs(sc, level="scaling", drop_level=False)]
+        ], "layout": {"xaxis": {"type": "category"}, "yaxis": {"title": {"text": "% of upward ramps, mean of 1-8 h"}}}}
     dh = r.deficit_hours
     figs["deficit_hours"] = {"data": [
         {"type": "bar", "x": list(range(24)), "y": _num(part["deficits"], 0), "name": f"{scenario_label(k)}, 2 h",
@@ -205,8 +208,8 @@ def kpi_tiles(r: Analysis) -> str:
     if y not in a.index:
         return ""
     row = a.loc[y]
-    sc, st, c = r.scenarios, r.storage, r.irre_curve
-    irre2 = c[(c["variant"] == "RTS-96 data") & (c["horizon_h"] == 2.0)].set_index("pv_scale")["irre_pct"]
+    st, c = r.storage, r.irre_curve
+    irre_mean = c[c["variant"] == "RTS-96 data"].groupby("pv_scale")["irre_pct"].mean()
     cells = [
         _tile("Largest 1-hour rise", _fmt(row["q_ramp1h_max"] / 1000, ".1f", " GW"),
               "P99 " + _fmt(row["q_ramp1h_p99"] / 1000, ".1f", " GW") + ", 15-minute data"),
@@ -223,8 +226,8 @@ def kpi_tiles(r: Analysis) -> str:
               _fmt(p99.at[1.0, "energy_max_mwh"] / 1000, ".1f", " GWh on the worst day")),
         _tile("Same with PV +50%", _fmt(p99.at[1.5, "power_max_mw"] / 1000, ".1f", " GW"),
               _fmt(p99.at[1.5, "energy_max_mwh"] / 1000, ".1f", " GWh")),
-        _tile("IRRE, 2-hour horizon", _fmt(irre2.get(1.0), ".1f", "%"),
-              "of upward ramps, RTS fleet; PV +50%: " + _fmt(irre2.get(1.5), ".1f", "%")),
+        _tile("IRRE, mean of 15 min-8 h", _fmt(irre_mean.get(1.0), ".2f", "%"),
+              "of upward ramps, RTS fleet; PV +50%: " + _fmt(irre_mean.get(1.5), ".2f", "%")),
         _tile("Hourly ramp P99 vs PSE 2030", _fmt(row["ramp1h_p99"] / 1000, ".1f", " GW"),
               "PSE assessment for 2030: " + _fmt(r.context.at["p99", "pse_fna_2030"] / 1000, ".1f", " GW")),
     ]
@@ -364,7 +367,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 <p class="lead">Ramps of the residual load (demand minus PV and wind) in Poland from public PSE data: hourly since
 2020 and every 15 minutes since 14 June 2024. With more solar, the midday trough deepens and the evening rise
 steepens; the charts measure both, test a stylised IEEE RTS fleet against the ramps (IRRE) and size the storage that
-would keep the ramps inside their usual range.</p>
+would keep the ramps inside their usual range. All values are net of the power plants' own needs, the basis PSE
+has published since June 2024; the older, gross history is converted with own needs of 7% of conventional
+generation.</p>
 <p class="meta">Generated %%GENERATED%% UTC. Data: %%STATUS%%. <a href="%%REPO%%">Code and method</a></p>
 %%KPIS%%
 
@@ -414,14 +419,17 @@ it and the difference is exported.</p>
 exceed the upward flexibility a fleet can offer within the ramp's horizon. The fleet is the IEEE RTS-79 generating
 system (32 units, 3405 MW) with RTS-96 ramp rates, minimum stable outputs and start-up times, dispatched in merit
 order against the %%YEAR%% Polish net-load shape scaled to the RTS peak of 2850 MW. A stylised exercise: it shows at
-which horizons a conventional fleet runs short, not the state of the Polish system.</p></div>
+which horizons a conventional fleet runs short, not the state of the Polish system. The value at a single horizon
+jumps at the units' start-up times (an offline unit adds nothing at exactly its start-up time and its full ramp a
+quarter of an hour later), so the mean over the horizons is the more robust figure.</p></div>
 <div class="grid">
 <section class="card"><h3>IRRE by horizon</h3><p class="note">Share of upward ramps without enough flexibility,
 weighted over the all-available and single-outage states.</p><div id="irre" class="chart"></div></section>
-<section class="card"><h3>Fleet variants, 2-hour horizon</h3><p class="note">Nuclear must-run: nuclear units fixed at
+<section class="card"><h3>Fleet variants, averaged over the horizons</h3><p class="note">Nuclear must-run: nuclear units fixed at
 full output. Storage: the power from the storage sizing below, scaled to the RTS system.</p>
 <div id="irre_variants" class="chart"></div></section>
-<section class="card"><h3>IRRE with each year's net-load shape</h3><p class="note">Hourly data, RTS-96 data fleet.</p>
+<section class="card"><h3>IRRE with each year's net-load shape</h3><p class="note">Hourly data, RTS-96 data fleet, mean
+over the 1-8 hour horizons, for three ways of scaling the net load to the RTS system.</p>
 <div id="irre_years" class="chart"></div></section>
 <section class="card"><h3>When the deficits happen</h3><p class="note">Upward 2-hour ramps without enough
 flexibility by local start hour (all units available).</p><div id="deficit_hours" class="chart"></div></section>
@@ -444,8 +452,8 @@ check against the current version before reuse.</p>
 <div class="table-wrap">%%CONTEXT%%</div></section>
 
 <section class="card wide section"><h2>Annual figures</h2>
-<p class="note">Hourly data; 15-minute statistics from 14 June 2024. Coverage is the share of the year's hours with
-data. Download: <a href="annual.csv">annual.csv</a>, <a href="monthly.csv">monthly.csv</a>,
+<p class="note">Hourly data, net basis (legacy history until 13 June 2024 converted from gross); 15-minute statistics
+from 14 June 2024. Coverage is the share of the year's hours with data. Download: <a href="annual.csv">annual.csv</a>, <a href="monthly.csv">monthly.csv</a>,
 <a href="storage.csv">storage.csv</a>, <a href="irre_by_horizon.csv">irre_by_horizon.csv</a>.</p>
 <div class="table-wrap">%%ANNUAL%%</div>
 <details><summary>Monthly figures</summary><div class="table-wrap">%%MONTHLY%%</div></details></section>

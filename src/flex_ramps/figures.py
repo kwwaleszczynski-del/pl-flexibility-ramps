@@ -13,12 +13,12 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-from matplotlib.lines import Line2D  # noqa: E402
-import pandas as pd  # noqa: E402
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.lines import Line2D
 
-from flex_ramps.analysis import Analysis, PV_SCALES  # noqa: E402
+from flex_ramps.analysis import PV_SCALES, Analysis
 
 INK, INK2, MUTED, GRID, AXIS, SURFACE = "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7", "#fcfcfb"
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a"]
@@ -57,7 +57,7 @@ def highlight_years(years: list[str], n: int = 4) -> dict[str, str]:
     """Up to ``n`` evenly spread years (always the last) get the ramp; the rest are grey."""
     if not years:
         return {}
-    pick = sorted({years[int(round(i))] for i in np.linspace(0, len(years) - 1, min(n, len(years)))})
+    pick = sorted({years[round(i)] for i in np.linspace(0, len(years) - 1, min(n, len(years)))})
     colours = RAMP[-len(pick):]
     return {y: (colours[pick.index(y)] if y in pick else OLD) for y in years}
 
@@ -194,26 +194,26 @@ def fig_irre(r: Analysis, path: Path) -> Path:
     base = c[c["variant"] == "RTS-96 data"]
     for k, colour in zip(PV_SCALES, SERIES):
         part = base[base["pv_scale"] == k]
-        a1.plot(part["horizon_h"], part["irre_pct"], color=colour, linewidth=2.0, marker="o", markersize=4,
+        a1.plot(part["horizon_h"], part["irre_pct"], color=colour, linewidth=2.0, marker="o", markersize=3,
                 label=scenario_label(k))
     _style(a1, "% of upward ramps")
     a1.set_xlabel("horizon, h", color=INK2, fontsize=9)
     a1.set_title(f"IRRE of the RTS fleet, {r.base_year} net-load shape", color=INK, fontsize=10.5, loc="left")
     _legend(a1, loc="upper right")
     variants = ["RTS-96 data", "nuclear must-run", "RTS-96 data + storage"]
-    h = 2.0
+    mean = c.groupby(["variant", "pv_scale"])["irre_pct"].mean()
     width = 0.26
     for i, (k, colour) in enumerate(zip(PV_SCALES, SERIES)):
-        vals = [float(c[(c["variant"] == v) & (c["pv_scale"] == k) & (c["horizon_h"] == h)]["irre_pct"].iloc[0])
-                for v in variants]
+        vals = [float(mean.loc[(v, k)]) for v in variants]
         xs = np.arange(len(variants)) + (i - 1) * width
         a2.bar(xs, vals, width=width - 0.02, color=colour, label=scenario_label(k))
         for xx, v in zip(xs, vals):
-            a2.text(xx, v, f"{v:.1f}", ha="center", va="bottom", color=INK2, fontsize=7.5)
+            a2.text(xx, v, f"{v:.2f}", ha="center", va="bottom", color=INK2, fontsize=7.5)
     a2.set_xticks(range(len(variants)), ["RTS-96 data", "nuclear\nmust-run", "+ storage"])
     _style(a2, None, grid="y")
-    a2.set_ylim(0, 1.3 * float(c[c["horizon_h"] == h]["irre_pct"].max()))  # headroom: legend above the labels
-    a2.set_title(f"IRRE at the {h:.0f}-hour horizon by fleet variant", color=INK, fontsize=10.5, loc="left")
+    a2.set_ylim(0, 1.3 * float(mean.max()))  # headroom: legend above the labels
+    a2.set_title("IRRE averaged over the horizons, by fleet variant", color=INK, fontsize=10.5, loc="left")
+    a2.set_ylabel("% of upward ramps, mean of 15 min-8 h", color=INK2, fontsize=9)
     _legend(a2, loc="upper left")
     return _save(fig, path)
 

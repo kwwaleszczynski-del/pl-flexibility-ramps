@@ -1,9 +1,9 @@
 import numpy as np
 import pandas as pd
 import pytest
+from rts79_load import hourly_load
 
 from flex_ramps import rts
-from rts79_load import hourly_load
 
 TZ = "Europe/Warsaw"
 
@@ -96,3 +96,17 @@ def test_negative_net_load_is_over_generation():
     mso = np.array([40.0, 20.0])
     prod, over, _ = rts.merit_dispatch(np.array([-50.0]), cap, mso)
     assert prod.sum() == 0 and over[0] == pytest.approx(50.0)
+
+
+def test_start_offset_shifts_finite_start_times_only():
+    base = rts.Fleet.rts()
+    later = rts.Fleet.rts(start_offset_h=0.5)
+    finite = np.isfinite(base.start_min)
+    assert later.start_min[finite] == pytest.approx(np.maximum(base.start_min[finite] + 30.0, 0.0))
+    assert np.isinf(later.start_min[~finite]).all()
+    earlier = rts.Fleet.rts(start_offset_h=-0.5)
+    assert (earlier.start_min[finite] >= 0).all()
+
+
+def test_mean_load_matches_the_rts79_load_model():
+    assert hourly_load().mean() == pytest.approx(rts.MEAN_LOAD_MW, abs=0.01)

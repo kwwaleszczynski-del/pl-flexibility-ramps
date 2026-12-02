@@ -89,7 +89,7 @@ def size_day(load: np.ndarray, bands: dict[str, tuple[float, float]], step: pd.T
     lags = []
     violated = False
     for label, (lo, hi) in bands.items():
-        k = int(round(LAGS[label] / step))
+        k = round(LAGS[label] / step)
         if k >= len(load):
             continue
         dl = load[k:] - load[:-k]

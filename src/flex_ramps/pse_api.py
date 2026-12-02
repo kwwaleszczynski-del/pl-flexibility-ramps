@@ -99,3 +99,41 @@ def load_mix(start: date, end: date, cache_dir: Path, offline: bool = False,
     out = out[(out["business_date"] >= start) & (out["business_date"] <= end)]
     status.last_interval = out.index.max() if len(out) else None
     return out, status
+
+
+REDISPATCH = "poze-redoze"
+REDISPATCH_START = date(2024, 9, 24)   # first business date of poze-redoze
+REDISPATCH_FIELDS = {"pv_red": ["pv_red_balance", "pv_red_network"], "wind_red": ["wi_red_balance", "wi_red_network"]}
+
+
+def load_redispatch(start: date, end: date, cache_dir: Path, offline: bool = False,
+                    client: pse.Client | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """Non-market redispatch of PV and wind ordered by PSE (report ``poze-redoze``), 15 minutes, indexed by interval
+    START (UTC): pv_red and wind_red in MW reduced (positive; the report gives reductions as negative values and
+    leaves intervals without redispatch empty, which count as zero). Covers balancing and network-constraint orders;
+    market-based curtailment (plants switching off at negative prices) is not in the report. Returns the frame and
+    the months that could not be loaded.
+    """
+    client = client or pse.Client(cache_dir=cache_dir, offline=offline, allow_stale=True)
+    start = max(start, REDISPATCH_START)
+    fields = [f for parts in REDISPATCH_FIELDS.values() for f in parts]
+    frames, missing = [], []
+    for month_start in pd.date_range(date(start.year, start.month, 1), end, freq="MS"):
+        m_end = (month_start + pd.offsets.MonthEnd(0)).date()
+        try:
+            raw = client.get(REDISPATCH, month_start.date(), m_end, fields=fields)
+        except pse.PseError as e:
+            log.error("%s %s: download failed (%s)", REDISPATCH, f"{month_start:%Y-%m}", e)
+            missing.append(f"{month_start:%Y-%m}")
+            continue
+        if raw.empty:
+            continue
+        out = pd.DataFrame(index=pd.DatetimeIndex(raw["start_utc"], name="ts_utc"))
+        for col, parts in REDISPATCH_FIELDS.items():
+            out[col] = -raw[parts].fillna(0.0).sum(axis=1).to_numpy()
+        frames.append(out)
+    if not frames:
+        return pd.DataFrame({c: pd.Series(dtype=float) for c in REDISPATCH_FIELDS},
+                            index=pd.DatetimeIndex([], tz="UTC", name="ts_utc")), missing
+    out = pd.concat(frames).sort_index()
+    return out[~out.index.duplicated(keep="last")], missing
